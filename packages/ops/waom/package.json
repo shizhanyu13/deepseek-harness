@@ -12,6 +12,9 @@
     "./package.json": "./package.json"
   },
   "files": ["lib/index.js", "lib/invariant.js", "lib/types/**/*.d.ts"],
+  "scripts": {
+    "test": "cd ../../.. && vitest run packages/ops/waom/tests/waom.spec.ts"
+  },
   "license": "MIT",
   "private": true,
   "peerDependencies": {

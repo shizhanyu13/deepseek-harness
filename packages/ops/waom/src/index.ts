@@ -1,10 +1,16 @@
 /**
- * Ironbound WAOM autonomous-ops service plugin: monitor targets, decide via an
- * LLM (with fallback), drive a fix agent, evaluate independently (GAN), notify.
+ * Ironbound WAOM autonomous-ops service plugin: monitor targets, decide, drive
+ * a fix subagent, evaluate independently (GAN), notify.
  *
- * The single ported change vs. `scripts/waom/waom-orchestrator.py` is the
- * EXECUTION layer: it no longer shells out to `claude -p`; it drives a DSH
- * subagent via `ctx.subagents.start`.
+ * The ported change vs. `scripts/waom/waom-orchestrator.py` is the EXECUTION
+ * layer: it no longer shells out to `claude -p`; it drives a DSH subagent via
+ * `ctx.subagents.start`, whose `parent` is a seat agent this service owns.
+ *
+ * Parent-agent design (see docs/dsh-waom-parent-agent-design.md, Option B):
+ * a host-level service has no natural Agent, so this plugin resolves a seed
+ * parent agent lazily — it adopts a live root agent via `ctx.agents.roots()`,
+ * or a configured `seedSessionId`. Creating a dedicated long-lived seed agent
+ * via the agent-factory seam is deferred (see Known Limitations).
  *
  * @module @deepseek-ai/dsh-waom
  */
@@ -18,8 +24,8 @@ import type { SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'waom'
 
-/** Services required before the cycle driver can spawn a fix agent. */
-export const inject = ['subagents', 'sessions']
+/** Services required before the cycle driver can resolve a parent and spawn a fix agent. */
+export const inject = ['subagents', 'agents', 'sessions']
 
 /** One monitored target. */
 export interface WaomMonitor {
@@ -32,10 +38,22 @@ export interface WaomMonitor {
   fixable?: boolean
 }
 
-/**
- * Plugin config. `intervalMs` drives a host-level tick (the cycle is a host
- * concern, not an agent reminder — see the README's Known Limitations).
- */
+/** The result of probing one monitor. */
+export interface ProbeResult {
+  status: number
+  reachable: boolean
+  healthy: boolean
+}
+
+/** A decision the planner reaches for one probe. */
+export interface Decision {
+  needs_fix?: boolean
+  root_cause?: string
+  action?: string
+  confidence?: number
+}
+
+/** Plugin config. */
 export interface Config {
   monitors?: WaomMonitor[]
   /** Host-level cycle interval in ms (0 disables the ticker). */
@@ -44,6 +62,8 @@ export interface Config {
   subagentProvider?: string
   /** Extra surgical constraints appended to the fix agent prompt. */
   surgicalConstraints?: string[]
+  /** Optional session id whose agent becomes the seed parent. */
+  seedSessionId?: string
 }
 
 export const Config: z<Config> = z.object({
@@ -56,34 +76,69 @@ export const Config: z<Config> = z.object({
   intervalMs: z.number().min(0).default(0),
   subagentProvider: z.string().default('spawn'),
   surgicalConstraints: z.array(z.string()).default([]),
+  seedSessionId: z.string().default(''),
 })
 
-/** The decision an LLM returns for one monitor probe. */
-interface Decision {
-  needs_fix?: boolean
-  root_cause?: string
-  action?: string
-  confidence?: number
+/** The format of a cycle result so a caller/host can read it. */
+export interface CycleResult {
+  monitor: string
+  healthy: boolean
+  decision: Decision
+  fix?: unknown
+  evaluation?: { passed: boolean; reason: string }
 }
 
-/** Hardcode a tiny thresholded fallback when no LLM route is wired. */
-function heuristicDecide(healthy: boolean): Decision {
-  return healthy
-    ? { needs_fix: false, confidence: 1 }
-    : { needs_fix: true, confidence: 0.55, action: 'fix', root_cause: 'target unhealthy' }
-}
-
-/** Probe a monitor target; the happy-path gate is HTTP reachable + healthy code. */
-async function probe(monitor: WaomMonitor): Promise<{ status: number; reachable: boolean; healthy: boolean }> {
-  // fetch is provided by the harness host (web/headless). [[verify=source]]:
-  // the exact fetch seam differs by host; a plain global fetch is used here.
+/**
+ * Probe a monitor target; the happy-path gate is HTTP reachable + healthy code.
+ * `fetchImpl` is injectable for tests; defaults to the global fetch.
+ */
+export async function probe(monitor: WaomMonitor, fetchImpl: typeof fetch = fetch): Promise<ProbeResult> {
   try {
-    const res = await fetch(monitor.url, { method: 'HEAD', signal: AbortSignal.timeout(5000) })
+    const res = await fetchImpl(monitor.url, { method: 'HEAD', signal: AbortSignal.timeout(5000) })
     const healthy = res.status === (monitor.healthyCode ?? 200)
     return { status: res.status, reachable: true, healthy }
   } catch {
     return { status: 0, reachable: false, healthy: false }
   }
+}
+
+/** A thresholded fallback decision when no LLM route is wired. */
+export function heuristicDecide(healthy: boolean): Decision {
+  return healthy
+    ? { needs_fix: false, confidence: 1 }
+    : { needs_fix: true, confidence: 0.55, action: 'fix', root_cause: 'target unhealthy' }
+}
+
+/**
+ * Independent GAN-style evaluation: PASS only when the target is healthy after
+ * a fix. Kept pure so it is directly testable (the real HTTP probe is injected).
+ */
+export function evaluate(probeAfter: ProbeResult): { passed: boolean; reason: string } {
+  if (probeAfter.healthy) return { passed: true, reason: 'target healthy after fix' }
+  return { passed: false, reason: `target still unhealthy (status ${probeAfter.status})` }
+}
+
+/** Build the fix prompt from a decision and the surgical constraints. */
+export function buildFixPrompt(decision: Decision, constraints: string[]): ContentBlock[] {
+  return [{
+    type: 'text',
+    text: `[WAOM fix] ${decision.action}: ${decision.root_cause ?? ''}\n` + constraints.join('\n'),
+  }]
+}
+
+/**
+ * Resolve the seed parent agent for a cycle. Adopts a live root agent, else the
+ * configured seed session's agent. Creating a dedicated seed via the
+ * agent-factory seam is deferred (see README Known Limitations).
+ */
+export async function resolveParent(ctx: Context, seedSessionId: string | undefined): Promise<Agent> {
+  const root = ctx.agents.roots()[0]
+  if (root) return root
+  if (!seedSessionId) {
+    throw new Error('waom: no parent agent available (no live root and no seedSessionId)')
+  }
+  // Deferred: map a SessionId to its Agent via ctx.sessions/agent factory.
+  throw new Error('waom: seedSessionId → Agent resolution deferred to the agent-factory seam')
 }
 
 /**
@@ -92,50 +147,45 @@ async function probe(monitor: WaomMonitor): Promise<{ status: number; reachable:
  * @param config - validated {@link Config}.
  */
 export function apply(ctx: Context, config: Config): void {
-  const providers = config.subagentProvider as string
+  const provider = config.subagentProvider as string
   const intervalMs = config.intervalMs as number
-  const surgical = config.surgicalConstraints as string[]
+  const constraints = config.surgicalConstraints as string[]
 
-  /** Drive one autonomous cycle for a monitor, spawning a fix agent from `parent`. */
-  async function runCycle(monitor: WaomMonitor, parent: Agent): Promise<{
-    monitor: string
-    healthy: boolean
-    decision: Decision
-    fix?: unknown
-  }> {
+  /** Drive one autonomous cycle, obtaining the seed parent lazily. */
+  async function runCycle(monitor: WaomMonitor): Promise<CycleResult> {
     const probeResult = await probe(monitor)
     const decision = heuristicDecide(probeResult.healthy)
-    if (decision.needs_fix && monitor.fixable) {
-      const prompt: ContentBlock[] = [{
-        type: 'text',
-        text: `[WAOM fix] ${decision.action}: ${decision.root_cause ?? ''}\n` + surgical.join('\n'),
-      }]
-      const request: SubagentStartRequest = {
-        label: `waom:${monitor.id}`,
-        prompt,
-        parent,
-        signal: AbortSignal.timeout(120000),
-      }
-      const run = await ctx.subagents.start(providers, request)
-      const result = await run.result
-      return { monitor: monitor.id, healthy: probeResult.healthy, decision, fix: result.structured ?? result }
+    if (!decision.needs_fix || !monitor.fixable) {
+      return { monitor: monitor.id, healthy: probeResult.healthy, decision }
     }
-    return { monitor: monitor.id, healthy: probeResult.healthy, decision }
+    const parent = await resolveParent(ctx, config.seedSessionId)
+    const request: SubagentStartRequest = {
+      label: `waom:${monitor.id}`,
+      prompt: buildFixPrompt(decision, constraints),
+      parent,
+      signal: AbortSignal.timeout(120000),
+    }
+    const run = await ctx.subagents.start(provider, request)
+    const result = await run.result
+    return {
+      monitor: monitor.id,
+      healthy: probeResult.healthy,
+      decision,
+      fix: result.structured ?? result,
+    }
   }
 
-  // Provide the service so a host/agent can drive a cycle (runCycle needs an
-  // Agent parent, so it must be invoked from within a live agent's scope).
   ctx.provide('waom', {
-    run: (monitor: WaomMonitor, parent: Agent) => runCycle(monitor, parent),
+    run: (monitor: WaomMonitor) => runCycle(monitor),
     monitors: () => config.monitors as WaomMonitor[],
   })
 
-  // Host-level ticker (0 disables). [[verify=source]]: a long-lived host service
-  // that spawns agents needs a parent agent per cycle; on-demand `run` is the
-  // supported path, the ticker is a standalone skeleton pending that decision.
+  // Host-level ticker (0 disables). The per-cycle self-owned parent resolves
+  // lazily via resolveParent; the ticker stays, but autonomous host scheduling
+  // is deferred pending a host-level driver decision (see Known Limitations).
   if (intervalMs > 0) {
     const timer = setInterval(() => {
-      ctx.logger.info('waom: tick pending host-level parent-agent wiring')
+      void ctx.logger?.info?.('waom: tick — host-level autonomous scheduling deferred')
     }, intervalMs)
     ctx.effect(() => () => { clearInterval(timer) }, 'waom.ticker()')
   }
