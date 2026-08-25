@@ -45,7 +45,9 @@ describe('waom pure helpers', () => {
 
   it('buildFixPrompt embeds the action, root cause, and constraints', () => {
     const blocks = buildFixPrompt({ action: 'fix', root_cause: 'down' }, ['diff<=30'])
-    const text = blocks[0].text
+    const block = blocks[0]
+    if (block?.type !== 'text') throw new Error('expected a text content block')
+    const text = block.text
     expect(text).toContain('fix')
     expect(text).toContain('down')
     expect(text).toContain('diff<=30')

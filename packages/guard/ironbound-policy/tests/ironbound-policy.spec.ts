@@ -32,9 +32,12 @@ function bashTool(execute?: (command: string) => { type: 'text'; text: string })
     name: 'tool-bash',
     description: 'run a shell command',
     parameters: { command: { type: 'string' } },
-    execute(args) {
+    async execute(args) {
       const command = (args as { command?: string }).command ?? ''
-      return [execute ? execute(command) : { type: 'text', text: `ran: ${command}` }]
+      const block: { type: 'text'; text: string } = execute
+        ? execute(command)
+        : { type: 'text', text: `ran: ${command}` }
+      return [block]
     },
   })
 }
@@ -61,7 +64,7 @@ describe('ironbound-policy pure helpers', () => {
   })
 
   it('matches the built-in denylist and honors a custom denyList', () => {
-    const deny = [...BUILTIN_DENY, 'danger.*'].map((re) => new RegExp(re, 'i'))
+    const deny = [...BUILTIN_DENY, 'danger.*'].map(re => new RegExp(re, 'i'))
     expect(matchDeny('rm -rf /', deny)).toBeDefined()
     expect(matchDeny('git push --force origin', deny)).toBeDefined()
     expect(matchDeny('danger something', deny)).toBeDefined()
@@ -104,7 +107,9 @@ describe('ironbound-policy pure helpers', () => {
     const result = blockedResult('dangerous command blocked (A:Bypass): rm -rf /')
     expect(result.isError).toBe(true)
     expect(result.error?.info).toMatchObject({ name: 'IronboundBlockError', code: 'TOOL_BLOCKED' })
-    expect(result.content[0].text).toContain('Ironbound policy')
+    const block = result.content[0]
+    if (block?.type !== 'text') throw new Error('expected a text content block')
+    expect(block.text).toContain('Ironbound policy')
   })
 })
 
