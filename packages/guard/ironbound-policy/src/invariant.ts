@@ -15,10 +15,13 @@ export const name = 'ironbound-policy-invariant'
 export const inject = ['invariants']
 
 /**
- * No runtime invariant: this package owns no independent event sequence or
- * mutable data relation beyond the deny/scope decisions it makes at the
- * `tools/execute` seam, which the seam itself enforces. The degrade counter is
- * per-agent in-process state with no durable relation to assert.
+ * No runtime invariant: this package owns no durable event sequence or mutable
+ * data relation. Its deny/scope decisions are enforced inline at the
+ * `tools/execute` seam (the seam itself rejects a denied call), and the
+ * per-agent degrade counter is transient in-process state with no persistent or
+ * replayable source to assert against. The only owned relationship — "every
+ * `tools/execute` listener this package installs is removed on disposal" — is
+ * a fibre/effect contract the loader already guarantees, not a data relation.
  */
 const install: InvariantInstaller = () => {}
 

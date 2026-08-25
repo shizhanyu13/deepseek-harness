@@ -24,6 +24,9 @@
   ],
   "license": "MIT",
   "private": true,
+  "scripts": {
+    "test": "cd ../../.. && vitest run packages/guard/ironbound-policy/tests/ironbound-policy.spec.ts"
+  },
   "dependencies": {
     "@deepseek-ai/schemastery": "workspace:^"
   },
