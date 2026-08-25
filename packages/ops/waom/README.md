@@ -10,9 +10,10 @@
 
 ## Parent-agent design (Option B)
 宿主级服务没有天然 `Agent`。本插件通过 `resolveParent()` **懒解析一个种子父 agent**：
-优先采用 live root agent（`ctx.agents.roots()[0]`），否则用 `seedSessionId`。
-**创建专用常驻种子 agent（经 agent 工厂 seam）暂缓**（见 Known Limitations）。
-因此对外 API 是 `run(monitor)`（不再需要调用方传 `parent`）。
+优先 `ctx.agents.get(seedSessionId)`（按会话 id 取该会话的 live Agent），否则用
+live root agent（`ctx.agents.roots()[0]`），都没有则 fail-loud。因此对外 API 是
+`run(monitor)`（不再需要调用方传 `parent`）。**自动创建一个专用常驻种子 agent**
+（`ctx.agents.create`，会新建一个 durable session）暂缓，见 Known Limitations。
 
 ## Configuration
 ```yaml
@@ -21,7 +22,7 @@
   config:
     subagentProvider: spawn     # default 'spawn'
     intervalMs: 0               # 0 disables the host ticker
-    seedSessionId: ''           # optional; default '' (adopt a live root instead)
+    seedSessionId: ''           # optional; '' → adopt a live root instead
     monitors:
       - {id: my-service, url: https://your/health, fixable: true}
 ```
@@ -32,17 +33,18 @@ request-cache effect. The fix prompt it builds reaches a child agent as that
 child's user message.
 
 ## Known Limitations and Deferred Work
-- **Dedicated seed parent creation is deferred.** `resolveParent` adopts a live
-  root agent or errors; mapping a `seedSessionId` to its `Agent` via the
-  agent-factory seam is not yet wired (`[[verify=source]]`).
+- **Auto-creating a dedicated seed parent is deferred.** `resolveParent` maps a
+  configured `seedSessionId` to its live agent and falls back to a live root
+  agent, or fails loud — it does not yet call `ctx.agents.create` to build a
+  long-lived dedicated seed, because that would create a durable session whose
+  model-visible/logged lifecycle needs its own definition.
 - **Host-level autonomous scheduling is deferred.** `dsh-schedule` is
   agent-scoped and unsuitable for a host background operator; the `intervalMs`
-  ticker is a skeleton pending a host-level driver decision
-  (`[[verify=source]]`).
-- **Probe `fetch` seam is host-dependent** (`[[verify=source]]`); it is injectable
-  per test, and a plain global `fetch` is used at runtime.
+  ticker is a skeleton pending a host-level driver decision.
+- **Probe `fetch` is host-dependent** (injectable per test; a plain global
+  `fetch` is used at runtime).
 - **Full GAN evaluate + notify + self-evolve are not yet wired** — the ported
-  path is the monitor → decide → fix → evaluate(health) main chain.
+  path is monitor → decide → fix → evaluate(health).
 - **Deployment via local-copy injection is a stopgap** (removed by the next
   `npm i -g @deepseek-ai/dsh`); the durable path is a proper release/contribution.
 

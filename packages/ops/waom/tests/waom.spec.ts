@@ -55,12 +55,18 @@ describe('waom pure helpers', () => {
 describe('waom parent resolution', () => {
   it('adopts a live root agent when one exists', async () => {
     const root = { ok: true } as never
-    const ctx = { agents: { roots: () => [root] } } as never
+    const ctx = { agents: { roots: () => [root], get: () => undefined } } as never
     await expect(resolveParent(ctx, undefined)).resolves.toBe(root)
   })
 
+  it('resolves a configured seedSessionId to its live agent (ctx.agents.get)', async () => {
+    const seed = { ok: true } as never
+    const ctx = { agents: { roots: () => [], get: (_id: string) => seed } } as never
+    await expect(resolveParent(ctx, 'seed-session')).resolves.toBe(seed)
+  })
+
   it('fails loudly with no root and no seedSessionId', async () => {
-    const ctx = { agents: { roots: () => [] } } as never
+    const ctx = { agents: { roots: () => [], get: () => undefined } } as never
     await expect(resolveParent(ctx, undefined)).rejects.toThrow(/no parent agent available/)
   })
 })

@@ -19,6 +19,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -127,18 +128,20 @@ export function buildFixPrompt(decision: Decision, constraints: string[]): Conte
 }
 
 /**
- * Resolve the seed parent agent for a cycle. Adopts a live root agent, else the
- * configured seed session's agent. Creating a dedicated seed via the
- * agent-factory seam is deferred (see README Known Limitations).
+ * Resolve the seed parent agent for a cycle. Prefers the configured
+ * `seedSessionId`'s live agent (`ctx.agents.get`), else a live root agent
+ * (`ctx.agents.roots()`). Fails loud when neither is available. Auto-creating a
+ * dedicated seed agent via `ctx.agents.create` is deferred (that would create a
+ * durable session; see README Known Limitations).
  */
 export async function resolveParent(ctx: Context, seedSessionId: string | undefined): Promise<Agent> {
+  if (seedSessionId) {
+    const bySeed = ctx.agents.get(seedSessionId as SessionId)
+    if (bySeed) return bySeed
+  }
   const root = ctx.agents.roots()[0]
   if (root) return root
-  if (!seedSessionId) {
-    throw new Error('waom: no parent agent available (no live root and no seedSessionId)')
-  }
-  // Deferred: map a SessionId to its Agent via ctx.sessions/agent factory.
-  throw new Error('waom: seedSessionId → Agent resolution deferred to the agent-factory seam')
+  throw new Error('waom: no parent agent available (no live root and no resolvable seedSessionId)')
 }
 
 /**
