@@ -393,6 +393,24 @@
         thresholds: [3, 5, 8]
         argumentsPreviewChars: 500
 
+    # Ironbound hard-gate guard: dangerous-command deny (A:Bypass) + double-layer
+    # degrade counter over the tools/execute seam. Active by default; every
+    # profile inherits this row via dsh-base (restate it to override limits).
+    - id: ironbound-policy
+      name: '@deepseek-ai/dsh-ironbound-policy'
+      config:
+        denyList: []
+        perIssueLimit: 3
+        totalLimit: 10
+
+    # Autonomous-ops service (monitor / decide / fix via subagent / GAN / notify).
+    # Inert by default: intervalMs 0 disables the ticker and no monitors means no
+    # cycles — it only provides the `waom` service a profile may drive on demand.
+    - id: waom
+      name: '@deepseek-ai/dsh-waom'
+      config:
+        intervalMs: 0
+
     # Every mode enables the stable model-facing web_search tool. DeepSeek search
     # resolves the same DEEPSEEK_API_KEY credential the Models page manages for
     # chat, at each search; its Messages endpoint is separate from the
